@@ -171,6 +171,14 @@ class AthenaArray(sqltypes.ARRAY[Any]):
         else:
             super().__init__(item_type or sqltypes.String(), as_tuple, dimensions, zero_indexes)
 
+    @property
+    @override
+    def _static_cache_key(self):
+        return (
+            super()._static_cache_key,
+            _ArrayTypeInspector.element_variant_keys([self.item_type]),
+        )
+
     @override
     def bind_expression(self, bindvalue):
         """Cast a bound ARRAY value to its declared Athena element type."""
@@ -406,6 +414,37 @@ class _ArrayTypeInspector:
             # A ROW without fields cannot be cast either.
             return not element_types or any(self.has_unknown_type(item) for item in element_types)
         return isinstance(type_, types.NullType)
+
+    @staticmethod
+    def element_variant_keys(element_types: list[TypeEngine[Any]]) -> tuple[Any, ...]:
+        """Return the cache keys of the ``with_variant()`` types of element types.
+
+        SQLAlchemy's cache key of a type omits its variants, but the cast of an
+        ARRAY, MAP, or ROW value names the element type of the dialect's
+        variant, and its value processors use that type, so the keys of these
+        types add the keys of their elements' variants. The key of an ARRAY,
+        MAP, or ROW element of PyAthena includes the variants of its own
+        elements; the item type of SQLAlchemy's ARRAY is read here.
+
+        Args:
+            element_types: The declared element types.
+
+        Returns:
+            For each element type, the keys of its variants and those of the
+            item type of a SQLAlchemy ARRAY.
+        """
+        return tuple(
+            (
+                tuple(
+                    (name, variant._static_cache_key)
+                    for name, variant in sorted(element._variant_mapping.items())
+                ),
+                _ArrayTypeInspector.element_variant_keys([element.item_type])
+                if isinstance(element, sqltypes.ARRAY) and not isinstance(element, AthenaArray)
+                else (),
+            )
+            for element in element_types
+        )
 
     @staticmethod
     def has_unknown_element(type_: TypeEngine[Any]) -> bool:
