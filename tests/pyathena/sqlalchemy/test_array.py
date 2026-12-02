@@ -130,6 +130,17 @@ class PrefixString(types.TypeDecorator):
         return func.upper(bindvalue)
 
 
+class UnhashableStringDecorator(types.TypeDecorator):
+    impl = String
+    cache_ok = True
+    __hash__ = None  # type: ignore[assignment]
+
+
+class HashableDecorator(types.TypeDecorator):
+    impl = UnhashableStringDecorator
+    cache_ok = True
+
+
 def _array_update_table(type_=None):
     return Table(
         "arrays",
@@ -714,6 +725,82 @@ class TestArrayValueProcessor:
         assert DefaultParameterFormatter().format("SELECT %(v)s", {"v": bind}) == "SELECT ARRAY[1]"
         assert array.literal_processor(dialect)([1]) == "ARRAY[1]"
         assert array.result_processor(dialect, None)('["1"]') == [1]
+
+    def test_unhashable_float_decorator_elements(self):
+        class UnhashableFloat(types.TypeDecorator):
+            impl = types.Float
+            cache_ok = True
+            __hash__ = None  # type: ignore[assignment]
+
+        array = AthenaArray(UnhashableFloat())
+        assert array.result_processor(AthenaDialect(), None)('["1.5"]') == [1.5]
+
+    @pytest.mark.parametrize(
+        ("implementation", "delegate_dialect_impl"),
+        [
+            (String(), False),
+            (String(), True),
+            (UnhashableStringDecorator(), False),
+            (HashableDecorator(), False),
+        ],
+        ids=["string", "delegating-dialect-impl", "unhashable-decorator", "hashable-decorator"],
+    )
+    def test_unhashable_decorator_elements_use_overridden_processors(
+        self, implementation, delegate_dialect_impl
+    ):
+        class UnhashableTagged(types.TypeDecorator):
+            impl = implementation
+            cache_ok = True
+            __hash__ = None  # type: ignore[assignment]
+
+            if delegate_dialect_impl:
+
+                def dialect_impl(self, dialect):
+                    return super().dialect_impl(dialect)
+
+            def bind_processor(self, dialect):
+                return lambda value: f"bind:{value}"
+
+            def literal_processor(self, dialect):
+                return lambda value: f"'literal:{value}'"
+
+            def result_processor(self, dialect, coltype):
+                return lambda value: f"result:{value}"
+
+        dialect = AthenaDialect()
+        array = AthenaArray(UnhashableTagged())
+        bind = array.bind_processor(dialect)(["a"])
+        assert DefaultParameterFormatter().format("SELECT %(v)s", {"v": bind}) == (
+            "SELECT ARRAY['bind:a']"
+        )
+        assert array.literal_processor(dialect)(["a"]) == "ARRAY['literal:a']"
+        assert array.result_processor(dialect, None)('["a"]') == ["result:a"]
+
+    def test_unhashable_element_uses_its_dialect_impl_override(self):
+        class TaggedString(String):
+            def bind_processor(self, dialect):
+                return lambda value: f"bind:{value}"
+
+            def literal_processor(self, dialect):
+                return lambda value: f"'literal:{value}'"
+
+            def result_processor(self, dialect, coltype):
+                return lambda value: f"result:{value}"
+
+        class UnhashableString(String):
+            __hash__ = None  # type: ignore[assignment]
+
+            def dialect_impl(self, dialect):
+                return TaggedString()
+
+        dialect = AthenaDialect()
+        array = AthenaArray(UnhashableString())
+        bind = array.bind_processor(dialect)(["a"])
+        assert DefaultParameterFormatter().format("SELECT %(v)s", {"v": bind}) == (
+            "SELECT ARRAY['bind:a']"
+        )
+        assert array.literal_processor(dialect)(["a"]) == "ARRAY['literal:a']"
+        assert array.result_processor(dialect, None)('["a"]') == ["result:a"]
 
     def test_array_pickle_type_uses_overridden_processors(self):
         dialect = AthenaDialect(dbapi=SimpleNamespace(Binary=bytes, paramstyle="pyformat"))

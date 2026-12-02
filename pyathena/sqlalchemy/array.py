@@ -267,7 +267,7 @@ class _ArrayTypeInspector:
 
     def array_type(self, type_: TypeEngine[Any]) -> sqltypes.ARRAY[Any] | None:
         """Resolve the dialect's ARRAY implementation through variants and decorators."""
-        implementation = type_.dialect_impl(self.dialect)
+        implementation = self.dialect_impl(type_)
         while isinstance(implementation, types.TypeDecorator):
             implementation = self.decorator_impl(implementation)
         return implementation if isinstance(implementation, sqltypes.ARRAY) else None
@@ -306,6 +306,27 @@ class _ArrayTypeInspector:
             native = None if isinstance(implementation, types.TypeDecorator) else implementation
             entry = self._native_implementations[id(type_)] = (type_, native)
         return entry[1]
+
+    def dialect_impl(self, type_: TypeEngine[Any]) -> TypeEngine[Any]:
+        """Return the dialect's copy of a type, as ``TypeEngine.dialect_impl()`` does.
+
+        SQLAlchemy keeps that copy in a mapping keyed by the type, so it cannot
+        make one for a TypeDecorator that is not hashable, such as one that sets
+        ``__hash__ = None``. Such a decorator is returned as declared, so its
+        own processors apply.
+
+        Args:
+            type_: The declared type.
+
+        Returns:
+            The dialect's copy of the type, or an unhashable TypeDecorator itself.
+        """
+        if isinstance(type_, types.TypeDecorator):
+            try:
+                hash(type_)
+            except TypeError:
+                return type_
+        return type_.dialect_impl(self.dialect)
 
     def decorator_impl(self, type_: types.TypeDecorator[Any]) -> TypeEngine[Any]:
         """Return the implementation of a TypeDecorator, resolved once per decorator.
@@ -456,7 +477,7 @@ class _ArrayValueProcessor:
         if isinstance(type_, types.TypeDecorator):
             if type(type_).bind_processor is not types.TypeDecorator.bind_processor:
                 # The dialect's copy of the decorator uses its native implementation.
-                processor = type_.dialect_impl(self.dialect).bind_processor(self.dialect)
+                processor = self._type_inspector.dialect_impl(type_).bind_processor(self.dialect)
                 return processor(value) if processor else value
             if type_._has_bind_processor:
                 value = type_.process_bind_param(value, self.dialect)
@@ -482,7 +503,7 @@ class _ArrayValueProcessor:
             return bytes(value)
         if isinstance(type_, (types.Date, types.DateTime)):
             return value
-        processor = type_.dialect_impl(self.dialect).bind_processor(self.dialect)
+        processor = self._type_inspector.dialect_impl(type_).bind_processor(self.dialect)
         return processor(value) if processor else value
 
     def _literal(self, value: Any, type_: TypeEngine[Any]) -> str:
@@ -491,7 +512,9 @@ class _ArrayValueProcessor:
             return self._literal(value, variant)
         if isinstance(type_, types.TypeDecorator):
             if type(type_).literal_processor is not types.TypeDecorator.literal_processor:
-                literal_override = type_.dialect_impl(self.dialect).literal_processor(self.dialect)
+                literal_override = self._type_inspector.dialect_impl(type_).literal_processor(
+                    self.dialect
+                )
                 if literal_override is not None:
                     return literal_override(value)
             if type_._has_literal_processor:
@@ -519,7 +542,7 @@ class _ArrayValueProcessor:
             raise TypeError("ARRAY element shape does not match its declared type.")
         if isinstance(type_, (types.LargeBinary, types.BINARY, types.VARBINARY)):
             return varbinary_literal(bytes(value))
-        processor = type_.dialect_impl(self.dialect).literal_processor(self.dialect)
+        processor = self._type_inspector.dialect_impl(type_).literal_processor(self.dialect)
         if processor is None:
             raise exc.CompileError(f"No ARRAY element literal processor for {type_!r}.")
         return str(processor(value))
@@ -555,7 +578,7 @@ class _ArrayValueProcessor:
         if entry is None:
             entry = self._result_processors[id(type_)] = (
                 type_,
-                type_.dialect_impl(self.dialect).result_processor(self.dialect, None),
+                self._type_inspector.dialect_impl(type_).result_processor(self.dialect, None),
             )
         return entry[1]
 
@@ -576,7 +599,9 @@ class _ArrayValueProcessor:
         if isinstance(type_, types.TypeDecorator):
             value = self._decode(value, self._type_inspector.decorator_impl(type_), as_tuple)
             if type(type_).result_processor is not types.TypeDecorator.result_processor:
-                processor = type_.dialect_impl(self.dialect).result_processor(self.dialect, None)
+                processor = self._type_inspector.dialect_impl(type_).result_processor(
+                    self.dialect, None
+                )
                 return processor(value) if processor else value
             if type_._has_result_processor:
                 return type_.process_result_value(value, self.dialect)
