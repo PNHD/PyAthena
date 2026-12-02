@@ -1023,6 +1023,7 @@ Selecting such a column returns the value from the cursor, as described under Da
 
 A `dict` or a tuple compared with, or written to, an `AthenaStruct` or `STRUCT` column is rendered as a ROW constructor cast to the declared type, bound or inline.
 A `dict` must have exactly the declared field names, and the values follow the declared field order; a tuple is matched by position.
+The cast converts each field to its declared type, also in a comparison: compared with a `ROW(n DECIMAL(5, 2), tag VARCHAR)` column, `(Decimal("1.234"), "x")` is rounded to `(1.23, 'x')` and matches a stored `(1.23, 'x')`.
 A MAP or ROW whose types are not known, such as a ROW without fields, binds its value without the cast.
 So does a MAP or ROW with a `Numeric` key, value, or field without a precision at any depth within it: none of its fields or elements is cast to its declared type, so a `Decimal` renders as its own `DECIMAL` literal, and an empty value, or one whose elements are all NULL, does not take the declared types.
 An ARRAY of such a MAP or ROW requires the precision, as ARRAY values do.
